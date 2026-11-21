@@ -10,7 +10,7 @@ use reqwest::{Client, ClientBuilder, Response};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 
-use crate::pack_index::{PdscRef, Vidx};
+use crate::pack_index::{PdscRef, Pidx, Vidx};
 use crate::pdsc::Package;
 use crate::utils::parse::FromElem;
 use futures::StreamExt;
@@ -22,12 +22,24 @@ const MAX_RETRIES: usize = 3;
 const CONNECT_TIMEOUT: u64 = 15;
 const READ_TIMEOUT: u64 = 15;
 
-fn pdsc_url(pdsc: &mut PdscRef) -> String {
-    if pdsc.url.ends_with('/') {
-        format!("{}{}.{}.pdsc", pdsc.url, pdsc.vendor, pdsc.name)
+/// `base` and `file` separated by exactly one `/`: index files give base URLs
+/// both with and without a trailing slash.
+fn join_url(base: &str, file: &str) -> String {
+    if base.ends_with('/') {
+        format!("{}{}", base, file)
     } else {
-        format!("{}/{}.{}.pdsc", pdsc.url, pdsc.vendor, pdsc.name)
+        format!("{}/{}", base, file)
     }
+}
+
+/// URL of the PDSC file of a pack index entry.
+fn pdsc_url(pdsc: &PdscRef) -> String {
+    join_url(&pdsc.url, &format!("{}.{}.pdsc", pdsc.vendor, pdsc.name))
+}
+
+/// URL of the vendor index file of a vendor index entry.
+fn pidx_url(pidx: &Pidx) -> String {
+    join_url(&pidx.url, &format!("{}.pidx", pidx.vendor))
 }
 
 pub trait DownloadConfig {
@@ -42,16 +54,7 @@ pub trait IntoDownload {
 
 impl IntoDownload for PdscRef {
     fn into_uri(&self) -> Result<Url, Error> {
-        let PdscRef {
-            url, vendor, name, ..
-        } = self;
-        let uri = if url.ends_with('/') {
-            format!("{}{}.{}.pdsc", url, vendor, name)
-        } else {
-            format!("{}/{}.{}.pdsc", url, vendor, name)
-        }
-        .parse()?;
-        Ok(uri)
+        Ok(pdsc_url(self).parse()?)
     }
 
     fn into_fd<D: DownloadConfig>(&self, config: &D) -> PathBuf {
@@ -78,13 +81,8 @@ impl IntoDownload for &Package {
             ..
         } = *self;
         let version: &str = releases.latest_release().version.as_ref();
-        let uri = if url.ends_with('/') {
-            format!("{}{}.{}.{}.pack", url, vendor, name, version)
-        } else {
-            format!("{}/{}.{}.{}.pack", url, vendor, name, version)
-        }
-        .parse()?;
-        Ok(uri)
+        let file = format!("{}.{}.{}.pack", vendor, name, version);
+        Ok(join_url(url, &file).parse()?)
     }
 
     fn into_fd<D: DownloadConfig>(&self, config: &D) -> PathBuf {
@@ -315,7 +313,7 @@ where
                         log::info!("Downloaded {}", url);
                         downloaded.insert(url, true);
                         for v in &t.vendor_index {
-                            let u = format!("{}{}.pidx", v.url, v.vendor);
+                            let u = pidx_url(v);
                             if !downloaded.contains_key(&u) {
                                 downloaded.insert(u.clone(), false);
                                 next.push(u);
@@ -343,7 +341,7 @@ where
             pdscs.append(&mut v.pdsc_index);
         }
 
-        pdscs.dedup_by_key(pdsc_url);
+        pdscs.dedup_by_key(|p| pdsc_url(p));
         log::info!("Found {} Pdsc entries", pdscs.len());
 
         Ok(self.download_iterator(pdscs.into_iter()).await)
@@ -384,5 +382,39 @@ where
                 })
             })
             .collect::<FuturesUnordered<_>>()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn urls_with_and_without_trailing_slash() {
+        let pidx = |url: &str| Pidx {
+            url: url.to_string(),
+            vendor: "Acme".to_string(),
+            date: None,
+        };
+        assert_eq!(pidx_url(&pidx("http://h/p/")), "http://h/p/Acme.pidx");
+        assert_eq!(pidx_url(&pidx("http://h/p")), "http://h/p/Acme.pidx");
+
+        let pdsc = |url: &str| PdscRef {
+            url: url.to_string(),
+            vendor: "Acme".to_string(),
+            name: "DFP".to_string(),
+            version: "1.0.0".to_string(),
+            date: None,
+            deprecated: None,
+            replacement: None,
+            size: None,
+        };
+        for base in ["http://h/p/", "http://h/p"] {
+            assert_eq!(pdsc_url(&pdsc(base)), "http://h/p/Acme.DFP.pdsc");
+            assert_eq!(
+                pdsc(base).into_uri().unwrap().as_str(),
+                "http://h/p/Acme.DFP.pdsc"
+            );
+        }
     }
 }
