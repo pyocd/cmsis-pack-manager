@@ -7,7 +7,6 @@ use anyhow::{anyhow, Error};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::prelude::*;
-use futures::stream::futures_unordered::FuturesUnordered;
 use futures::stream::BoxStream;
 use reqwest::{redirect, Url};
 use reqwest::{Client, ClientBuilder};
@@ -397,32 +396,6 @@ where
 
         let response = self.fetch.get(uri).await?;
         Vidx::from_string(response.text().await?.as_str())
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn download_vidx_list<I>(&'a self, list: I) -> impl Stream<Item = Option<Vidx>> + 'a
-    where
-        I: IntoIterator + 'a,
-        <I as IntoIterator>::Item: Into<String>,
-    {
-        list.into_iter()
-            .map(|vidx_ref| {
-                let vidx = vidx_ref.into();
-                println!("{}", vidx);
-                self.download_vidx(vidx.clone()).then(|r| async move {
-                    match r {
-                        Ok(v) => {
-                            println!("{} success", vidx);
-                            Some(v)
-                        }
-                        Err(e) => {
-                            log::error!("{}", format!("{}", e).replace("uri", &vidx));
-                            None
-                        }
-                    }
-                })
-            })
-            .collect::<FuturesUnordered<_>>()
     }
 }
 
