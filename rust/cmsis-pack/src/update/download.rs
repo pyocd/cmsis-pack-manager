@@ -15,7 +15,7 @@ use tokio::time::Duration;
 use crate::pack_index::{PdscRef, Pidx, Vidx};
 use crate::pdsc::Package;
 use crate::utils::parse::FromElem;
-use futures::stream::FuturesUnordered;
+use futures::stream::{self, FuturesUnordered};
 use futures::{FutureExt, StreamExt};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -337,10 +337,19 @@ where
             let mut seen = HashSet::new();
             urls.retain(|u| seen.insert(u.clone()) && !*downloaded.get(u).unwrap_or(&false));
 
-            // TODO: Make this section asynchronous
+            // Fetch concurrently; `buffered` keeps the results in list order,
+            // which decides the entry kept for a pack listed several times.
+            let fetched: Vec<(String, Result<Vidx, Error>)> = stream::iter(urls)
+                .map(|url| async move {
+                    let result = self.download_vidx(url.clone()).await;
+                    (url, result)
+                })
+                .buffered(CONCURRENCY)
+                .collect()
+                .await;
             let mut next: Vec<String> = Vec::new();
-            for url in urls {
-                match self.download_vidx(url.clone()).await {
+            for (url, result) in fetched {
+                match result {
                     Ok(t) => {
                         log::info!("Downloaded {}", url);
                         downloaded.insert(url, true);

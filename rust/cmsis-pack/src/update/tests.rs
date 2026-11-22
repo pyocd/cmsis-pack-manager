@@ -300,3 +300,48 @@ async fn a_panicking_download_does_not_stop_the_others() {
         .collect();
     assert_eq!(results, expected);
 }
+
+#[tokio::test(start_paused = true)]
+async fn vendor_indexes_are_fetched_concurrently() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    web.server("slow.test", 404);
+    web.set_delay("slow.test", Duration::from_millis(200));
+    let vendors = ["V0", "V1", "V2", "V3"];
+    let pidxs: Vec<(&str, &str)> = vendors.iter().map(|v| ("http://slow.test/", *v)).collect();
+    web.route(INDEX, 200, &index(&[], &pidxs));
+    for vendor in vendors {
+        // The PDSC files are not on the slow server.
+        let pdscs = [("http://good.test/packs/", vendor)];
+        let pidx = format!("http://slow.test/{}.pidx", vendor);
+        web.route(&pidx, 200, &index(&pdscs, &[]));
+        let pdsc = format!("http://good.test/packs/{}.Pack.pdsc", vendor);
+        web.route(&pdsc, 200, PDSC);
+    }
+    let store = Store::new("concurrent-indexes");
+    assert_eq!(update(&web, &store, &[INDEX]).await.len(), 4);
+    for vendor in vendors {
+        assert_eq!(web.hits(&format!("http://slow.test/{}.pidx", vendor)), 1);
+    }
+    // The 4 vendor indexes were requested at the same time.
+    assert_eq!(web.max_in_flight("slow.test"), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_listed_index_wins() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    web.server("slow.test", 404);
+    web.set_delay("slow.test", Duration::from_millis(200));
+    let pidxs = [("http://slow.test/", "Slow"), ("http://good.test/", "Fast")];
+    web.route(INDEX, 200, &index(&[], &pidxs));
+    // Both vendor indexes list the pack, in different versions.
+    let pdsc = index(&[("http://good.test/packs/", "Good")], &[]);
+    web.route("http://slow.test/Slow.pidx", 200, &pdsc);
+    let newer = pdsc.replace(r#"version="1.0.0""#, r#"version="2.0.0""#);
+    web.route("http://good.test/Fast.pidx", 200, &newer);
+    web.route("http://good.test/packs/Good.Pack.pdsc", 200, PDSC);
+    let store = Store::new("first-index");
+    // The slow index answers last, but is listed first.
+    assert_eq!(update(&web, &store, &[INDEX]).await, [store.pdsc("Good")]);
+}
