@@ -5,6 +5,8 @@ use tokio::runtime;
 use crate::pdsc::Package;
 
 mod download;
+#[cfg(test)]
+mod tests;
 
 use crate::update::download::DownloadContext;
 pub use crate::update::download::{DownloadConfig, DownloadProgress};

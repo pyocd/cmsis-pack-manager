@@ -18,7 +18,7 @@ use crate::pack_index::{PdscRef, Pidx, Vidx};
 use crate::pdsc::Package;
 use crate::utils::parse::FromElem;
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const CONCURRENCY: usize = 32;
 const HOST_LIMIT: usize = 6;
@@ -342,8 +342,8 @@ where
         let mut vidxs: Vec<Vidx> = Vec::new();
         loop {
             // Remove from list all duplicate URLs and those already downloaded
-            urls.dedup();
-            urls.retain(|u| !*downloaded.get(u).unwrap_or(&false));
+            let mut seen = HashSet::new();
+            urls.retain(|u| seen.insert(u.clone()) && !*downloaded.get(u).unwrap_or(&false));
 
             // TODO: Make this section asynchronous
             let mut next: Vec<String> = Vec::new();
@@ -376,12 +376,13 @@ where
             urls = next;
         }
 
-        let mut pdscs: Vec<PdscRef> = Vec::new();
-        for mut v in vidxs {
-            pdscs.append(&mut v.pdsc_index);
-        }
-
-        pdscs.dedup_by_key(|p| pdsc_url(p));
+        // A pack may be listed by several indexes: keep its first entry.
+        let mut seen = HashSet::new();
+        let pdscs: Vec<PdscRef> = vidxs
+            .into_iter()
+            .flat_map(|v| v.pdsc_index)
+            .filter(|p| seen.insert(pdsc_url(p)))
+            .collect();
         log::info!("Found {} Pdsc entries", pdscs.len());
 
         Ok(self.download_iterator(pdscs.into_iter()).await)
