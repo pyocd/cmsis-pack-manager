@@ -181,7 +181,10 @@ async fn download_to_file(
     source: Url,
     dest: PathBuf,
 ) -> Result<(usize, PathBuf), Error> {
-    dest.parent().map(create_dir_all);
+    if let Some(parent) = dest.parent() {
+        create_dir_all(parent)
+            .map_err(|err| anyhow!("could not create {}: {}", parent.display(), err))?;
+    }
     let response = fetch.get(source).await?;
     let rc = response.status;
     if rc >= 400 {
