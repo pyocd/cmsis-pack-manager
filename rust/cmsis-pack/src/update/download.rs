@@ -1,12 +1,16 @@
 use std::fs::{create_dir_all, rename, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Error};
+use bytes::Bytes;
+use futures::future::BoxFuture;
 use futures::prelude::*;
 use futures::stream::futures_unordered::FuturesUnordered;
+use futures::stream::BoxStream;
 use reqwest::{redirect, Url};
-use reqwest::{Client, ClientBuilder, Response};
+use reqwest::{Client, ClientBuilder};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, Duration};
 
@@ -101,7 +105,41 @@ impl IntoDownload for &Package {
     }
 }
 
-async fn save_response(response: Response, dest: PathBuf) -> Result<(usize, PathBuf), Error> {
+/// The answer to a GET request.
+pub(crate) struct Fetched {
+    pub(crate) status: u16,
+    pub(crate) body: BoxStream<'static, Result<Bytes, Error>>,
+}
+
+impl Fetched {
+    async fn text(self) -> Result<String, Error> {
+        let chunks: Vec<Bytes> = self.body.try_collect().await?;
+        Ok(String::from_utf8_lossy(&chunks.concat()).into_owned())
+    }
+}
+
+/// Sends the GET requests of downloads: over HTTP, or to a fake in tests.
+pub(crate) trait Fetch: Send + Sync {
+    fn get(&self, url: Url) -> BoxFuture<'static, Result<Fetched, Error>>;
+}
+
+struct Http(Client);
+
+impl Fetch for Http {
+    fn get(&self, url: Url) -> BoxFuture<'static, Result<Fetched, Error>> {
+        let request = self.0.get(url).send();
+        async move {
+            let response = request.await?;
+            Ok(Fetched {
+                status: response.status().as_u16(),
+                body: response.bytes_stream().map_err(Error::from).boxed(),
+            })
+        }
+        .boxed()
+    }
+}
+
+async fn save_response(response: Fetched, dest: PathBuf) -> Result<(usize, PathBuf), Error> {
     let temp = dest.with_extension("part");
     let file = OpenOptions::new()
         .write(true)
@@ -115,7 +153,7 @@ async fn save_response(response: Response, dest: PathBuf) -> Result<(usize, Path
     };
 
     let mut fsize: usize = 0;
-    let mut stream = response.bytes_stream();
+    let mut stream = response.body;
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(bytes) => {
@@ -160,7 +198,7 @@ where
 {
     config: &'a Conf,
     prog: Prog,
-    client: Client,
+    fetch: Arc<dyn Fetch>,
 }
 
 impl<'a, Conf, Prog> DownloadContext<'a, Conf, Prog>
@@ -174,12 +212,15 @@ where
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT))
             .read_timeout(Duration::from_secs(READ_TIMEOUT))
             .build()?;
+        Ok(Self::with_fetch(config, prog, Arc::new(Http(client))))
+    }
 
-        Ok(DownloadContext {
+    pub(crate) fn with_fetch(config: &'a Conf, prog: Prog, fetch: Arc<dyn Fetch>) -> Self {
+        DownloadContext {
             config,
             prog,
-            client,
-        })
+            fetch,
+        }
     }
 
     pub async fn download_iterator<I>(&'a self, iter: I) -> Vec<PathBuf>
@@ -239,14 +280,13 @@ where
                         self.prog.complete();
                         results.push(dest);
                     } else {
-                        let client = self.client.clone();
+                        let request = self.fetch.get(source.clone());
                         let handle: JoinHandle<(String, usize, Option<PathBuf>)> =
                             tokio::spawn(async move {
                                 dest.parent().map(create_dir_all);
-                                let res = client.get(source.clone()).send().await;
-                                let res: Result<(usize, PathBuf), Error> = match res {
+                                let res: Result<(usize, PathBuf), Error> = match request.await {
                                     Ok(r) => {
-                                        let rc = r.status().as_u16();
+                                        let rc = r.status;
                                         if rc >= 400 {
                                             Err(anyhow!(format!(
                                                 "Response code in invalid range: {}",
@@ -354,8 +394,8 @@ where
         let vidx = vidx_ref.into();
         let uri = vidx.parse::<Url>().unwrap();
 
-        let req: reqwest::Response = self.client.get(uri).send().await?;
-        Vidx::from_string(req.text().await?.as_str())
+        let response = self.fetch.get(uri).await?;
+        Vidx::from_string(response.text().await?.as_str())
     }
 
     #[allow(dead_code)]
