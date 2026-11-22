@@ -6,18 +6,18 @@ use std::sync::Arc;
 use anyhow::{anyhow, Error};
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use futures::prelude::*;
 use futures::stream::BoxStream;
+use futures::TryStreamExt;
 use reqwest::{redirect, Url};
 use reqwest::{Client, ClientBuilder};
-use tokio::task::JoinHandle;
-use tokio::time::{sleep, Duration};
+use tokio::time::Duration;
 
 use crate::pack_index::{PdscRef, Pidx, Vidx};
 use crate::pdsc::Package;
 use crate::utils::parse::FromElem;
-use futures::StreamExt;
-use std::collections::{HashMap, HashSet};
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const CONCURRENCY: usize = 32;
 const HOST_LIMIT: usize = 6;
@@ -176,6 +176,20 @@ async fn save_response(response: Fetched, dest: PathBuf) -> Result<(usize, PathB
     Ok((fsize, dest))
 }
 
+async fn download_to_file(
+    fetch: Arc<dyn Fetch>,
+    source: Url,
+    dest: PathBuf,
+) -> Result<(usize, PathBuf), Error> {
+    dest.parent().map(create_dir_all);
+    let response = fetch.get(source).await?;
+    let rc = response.status;
+    if rc >= 400 {
+        return Err(anyhow!("Response code in invalid range: {}", rc));
+    }
+    save_response(response, dest).await
+}
+
 pub trait DownloadProgress: Send {
     fn size(&self, files: usize);
     fn progress(&self, bytes: usize);
@@ -227,7 +241,7 @@ where
         I: IntoIterator + 'a,
         <I as IntoIterator>::Item: IntoDownload,
     {
-        let mut to_dl: Vec<(Url, String, PathBuf)> = iter
+        let to_dl: Vec<(Url, String, PathBuf)> = iter
             .into_iter()
             .filter_map(|i| {
                 if let Ok(uri) = i.into_uri() {
@@ -241,90 +255,66 @@ where
             .collect();
         self.prog.size(to_dl.len());
 
-        let mut hosts: HashMap<String, usize> = HashMap::new();
         let mut results: Vec<PathBuf> = vec![];
-        let mut started: usize = 0;
-        let mut handles: Vec<JoinHandle<(String, usize, Option<PathBuf>)>> = vec![];
+        // Files are never downloaded again once present.
+        let mut pending: VecDeque<(Url, String, PathBuf)> = VecDeque::new();
+        for (source, host, dest) in to_dl {
+            if dest.exists() {
+                self.prog.complete();
+                results.push(dest);
+            } else {
+                pending.push_back((source, host, dest));
+            }
+        }
 
-        while !to_dl.is_empty() || !handles.is_empty() {
-            let mut wait_list: Vec<(Url, String, PathBuf)> = vec![];
-            let mut next: Vec<JoinHandle<(String, usize, Option<PathBuf>)>> = vec![];
+        // Downloads in progress, per host and in total.
+        let mut active: HashMap<String, usize> = HashMap::new();
+        let mut running = FuturesUnordered::new();
+        loop {
+            // Start downloads up to the limits; those to a host at its limit
+            // wait for one of its downloads to finish.
+            let mut waiting = VecDeque::new();
+            while running.len() < CONCURRENCY {
+                let (source, host, dest) = match pending.pop_front() {
+                    Some(item) => item,
+                    None => break,
+                };
+                let count = active.entry(host.clone()).or_insert(0);
+                if *count >= HOST_LIMIT {
+                    waiting.push_back((source, host, dest));
+                    continue;
+                }
+                *count += 1;
+                let task = tokio::spawn(download_to_file(self.fetch.clone(), source.clone(), dest));
+                running.push(task.map(move |joined| (host, source, joined)));
+            }
+            waiting.append(&mut pending);
+            pending = waiting;
 
-            while let Some(handle) = handles.pop() {
-                if handle.is_finished() {
-                    let r = handle.await.unwrap();
-                    *hosts.entry(r.0).or_insert(1) -= 1;
-                    started -= 1;
-                    self.prog.progress(r.1);
-                    self.prog.complete();
-                    if let Some(path) = r.2 {
-                        results.push(path);
-                    }
-                } else {
-                    next.push(handle);
+            // Nothing running means nothing waits for a host either.
+            let (host, url, joined) = match running.next().await {
+                Some(done) => done,
+                None => break,
+            };
+            if let Some(count) = active.get_mut(&host) {
+                *count -= 1;
+            }
+            match joined {
+                Ok(Ok((size, path))) => {
+                    self.prog.progress(size);
+                    results.push(path);
+                }
+                Ok(Err(err)) => {
+                    log::warn!("Download of {} failed: {}", url, err);
+                    self.prog.progress(0);
+                }
+                // The task panicked: report it like a failed download.
+                Err(err) => {
+                    log::error!("Download of {} failed: {}", url, err);
+                    self.prog.progress(0);
                 }
             }
-
-            while !to_dl.is_empty() && started < CONCURRENCY {
-                let from = to_dl.pop().unwrap();
-                let host = from.1.clone();
-                let entry = hosts.entry(host).or_insert(0);
-                if *entry >= HOST_LIMIT {
-                    wait_list.push(from);
-                } else {
-                    let source = from.0.clone();
-                    let host = from.1.clone();
-                    let dest = from.2.clone();
-                    if dest.exists() {
-                        self.prog.complete();
-                        results.push(dest);
-                    } else {
-                        let request = self.fetch.get(source.clone());
-                        let handle: JoinHandle<(String, usize, Option<PathBuf>)> =
-                            tokio::spawn(async move {
-                                dest.parent().map(create_dir_all);
-                                let res: Result<(usize, PathBuf), Error> = match request.await {
-                                    Ok(r) => {
-                                        let rc = r.status;
-                                        if rc >= 400 {
-                                            Err(anyhow!(format!(
-                                                "Response code in invalid range: {}",
-                                                rc
-                                            )
-                                            .to_string()))
-                                        } else {
-                                            save_response(r, dest).await
-                                        }
-                                    }
-                                    Err(err) => Err(anyhow!(err.to_string())),
-                                };
-                                match res {
-                                    Ok(r) => (host, r.0, Some(r.1)),
-                                    Err(err) => {
-                                        log::warn!(
-                                            "Download of {} failed: {}",
-                                            source.to_string(),
-                                            err
-                                        );
-                                        (host, 0, None)
-                                    }
-                                }
-                            });
-                        handles.push(handle);
-                        started += 1;
-                        *entry += 1;
-                    }
-                }
-            }
-
-            for w in wait_list {
-                to_dl.push(w);
-            }
-
-            for w in next {
-                handles.push(w);
-            }
-            sleep(Duration::from_millis(100)).await;
+            self.prog.complete();
         }
 
         results

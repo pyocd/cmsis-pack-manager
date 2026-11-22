@@ -9,15 +9,28 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::{stream, FutureExt, StreamExt};
 use reqwest::Url;
+use tokio::time::{sleep, Duration};
 
 use crate::update::download::{DownloadConfig, DownloadContext, Fetch, Fetched};
+
+#[derive(Clone)]
+enum Reply {
+    Body(u16, String),
+    /// The request panics.
+    Panic,
+}
 
 /// A server answering from a route table.
 struct Server {
     /// Status of the answer to paths missing from `routes`.
     default_status: u16,
-    routes: HashMap<String, (u16, String)>,
+    routes: HashMap<String, Reply>,
     hits: HashMap<String, usize>,
+    /// Time taken to answer each request.
+    delay: Duration,
+    /// Requests being answered, and the most at any time.
+    in_flight: usize,
+    max_in_flight: usize,
 }
 
 /// Servers by host name; requests to other hosts are refused.
@@ -36,15 +49,29 @@ impl FakeWeb {
             default_status,
             routes: HashMap::new(),
             hits: HashMap::new(),
+            delay: Duration::ZERO,
+            in_flight: 0,
+            max_in_flight: 0,
         };
         self.0.lock().unwrap().insert(host.to_string(), server);
     }
 
     fn route(&self, url: &str, status: u16, body: &str) {
+        self.reply(url, Reply::Body(status, body.to_string()));
+    }
+
+    fn reply(&self, url: &str, reply: Reply) {
         let (host, path) = host_and_path(url);
         let mut servers = self.0.lock().unwrap();
-        let server = servers.get_mut(&host).unwrap();
-        server.routes.insert(path, (status, body.to_string()));
+        servers.get_mut(&host).unwrap().routes.insert(path, reply);
+    }
+
+    fn set_delay(&self, host: &str, delay: Duration) {
+        self.0.lock().unwrap().get_mut(host).unwrap().delay = delay;
+    }
+
+    fn max_in_flight(&self, host: &str) -> usize {
+        self.0.lock().unwrap()[host].max_in_flight
     }
 
     fn hits(&self, url: &str) -> usize {
@@ -61,20 +88,33 @@ impl FakeWeb {
 impl Fetch for FakeWeb {
     fn get(&self, url: Url) -> BoxFuture<'static, Result<Fetched, Error>> {
         let (host, path) = host_and_path(url.as_str());
-        let reply = {
-            let mut servers = self.0.lock().unwrap();
-            servers.get_mut(&host).map(|server| {
-                *server.hits.entry(path.clone()).or_default() += 1;
-                let default = (server.default_status, String::from("error"));
-                server.routes.get(&path).cloned().unwrap_or(default)
-            })
-        };
+        let web = self.clone();
         async move {
-            let (status, body) = reply.ok_or_else(|| anyhow!("connection refused"))?;
-            Ok(Fetched {
-                status,
-                body: stream::once(async move { Ok(Bytes::from(body)) }).boxed(),
-            })
+            let delay = {
+                let mut servers = web.0.lock().unwrap();
+                let server = servers
+                    .get_mut(&host)
+                    .ok_or_else(|| anyhow!("connection refused"))?;
+                *server.hits.entry(path.clone()).or_default() += 1;
+                server.in_flight += 1;
+                server.max_in_flight = server.max_in_flight.max(server.in_flight);
+                server.delay
+            };
+            sleep(delay).await;
+            let reply = {
+                let mut servers = web.0.lock().unwrap();
+                let server = servers.get_mut(&host).unwrap();
+                server.in_flight -= 1;
+                let default = Reply::Body(server.default_status, String::from("error"));
+                server.routes.get(&path).cloned().unwrap_or(default)
+            };
+            match reply {
+                Reply::Body(status, body) => Ok(Fetched {
+                    status,
+                    body: stream::once(async move { Ok(Bytes::from(body)) }).boxed(),
+                }),
+                Reply::Panic => panic!("request to {} panicked", url),
+            }
         }
         .boxed()
     }
@@ -217,4 +257,46 @@ async fn duplicates_are_downloaded_once() {
     assert_eq!(update(&web, &store, &indexes).await, [store.pdsc("Good")]);
     assert_eq!(web.hits(INDEX), 1);
     assert_eq!(web.hits("http://good.test/packs/Good.Pack.pdsc"), 1);
+}
+
+/// An index of `count` packs of vendors `V0`, `V1`, ... on `good.test`.
+fn many_packs(web: &FakeWeb, count: usize) {
+    let vendors: Vec<String> = (0..count).map(|i| format!("V{}", i)).collect();
+    let pdscs: Vec<(&str, &str)> = vendors
+        .iter()
+        .map(|vendor| ("http://good.test/packs/", vendor.as_str()))
+        .collect();
+    web.route(INDEX, 200, &index(&pdscs, &[]));
+    for vendor in &vendors {
+        let url = format!("http://good.test/packs/{}.Pack.pdsc", vendor);
+        web.route(&url, 200, PDSC);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn downloads_per_host_are_limited() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    web.set_delay("good.test", Duration::from_millis(100));
+    many_packs(&web, 20);
+    let store = Store::new("host-limit");
+    assert_eq!(update(&web, &store, &[INDEX]).await.len(), 20);
+    // Downloads run concurrently, at most 6 per host.
+    assert_eq!(web.max_in_flight("good.test"), 6);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panicking_download_does_not_stop_the_others() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    many_packs(&web, 5);
+    web.reply("http://good.test/packs/V2.Pack.pdsc", Reply::Panic);
+    let store = Store::new("panic");
+    let mut results = update(&web, &store, &[INDEX]).await;
+    results.sort();
+    let expected: Vec<PathBuf> = ["V0", "V1", "V3", "V4"]
+        .iter()
+        .map(|vendor| store.pdsc(vendor))
+        .collect();
+    assert_eq!(results, expected);
 }
