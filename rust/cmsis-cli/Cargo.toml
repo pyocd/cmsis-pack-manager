@@ -8,7 +8,7 @@ repository = "https://github.com/pyocd/cmsis-pack-manager"
 description = "Simple command line interface for CMSIS Pack management"
 license = "Apache-2.0"
 edition = "2021"
-rust-version = "1.71"
+rust-version = "1.71.1"
 
 [lib]
 name = "cmsis_cli"
