@@ -21,13 +21,10 @@ fn main() {
         .subcommand(install_args())
         .get_matches();
 
-    simplelog::TermLogger::init(
-        simplelog::LevelFilter::Info,
-        simplelog::Config::default(),
-        simplelog::TerminalMode::Mixed,
-        simplelog::ColorChoice::Auto,
-    )
-    .unwrap();
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Info)
+        .parse_default_env()
+        .init();
     log::debug!("Logging ready.");
 
     match matches.subcommand() {
