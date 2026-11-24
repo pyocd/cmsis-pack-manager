@@ -169,6 +169,11 @@ async fn save_response(response: Fetched, dest: PathBuf) -> Result<(usize, PathB
             }
         }
     }
+    // Files are never downloaded again once present: an empty one would stay.
+    if fsize == 0 {
+        let _ = std::fs::remove_file(temp);
+        return Err(anyhow!("empty response"));
+    }
     if let Err(err) = rename(&temp, &dest) {
         let _ = std::fs::remove_file(temp);
         return Err(anyhow!(err.to_string()));
@@ -194,8 +199,11 @@ async fn download_to_file(
 }
 
 pub trait DownloadProgress: Send {
+    /// Number of files to process.
     fn size(&self, files: usize);
+    /// A download has finished: its size in bytes, or 0 if it failed.
     fn progress(&self, bytes: usize);
+    /// A file has been processed: downloaded, failed, or already present.
     fn complete(&self);
     fn for_file(&self, file: &str) -> Self;
 }

@@ -6,6 +6,7 @@ use clap::{App, Arg, ArgMatches, SubCommand};
 use pbr::ProgressBar;
 use std::io::Stdout;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 extern crate cmsis_pack;
@@ -17,24 +18,42 @@ mod config;
 
 pub use config::Config;
 
-struct CliProgress(Arc<Mutex<ProgressBar<Stdout>>>);
+struct CliProgress {
+    bar: Arc<Mutex<ProgressBar<Stdout>>>,
+    /// Files actually downloaded (files already present are only completed).
+    downloaded: Arc<AtomicUsize>,
+    /// Downloads that failed.
+    failed: Arc<AtomicUsize>,
+}
 
 impl DownloadProgress for CliProgress {
     fn size(&self, files: usize) {
-        if let Ok(mut inner) = self.0.lock() {
+        if let Ok(mut inner) = self.bar.lock() {
             inner.total = files as u64;
             inner.show_speed = false;
             inner.show_bar = true;
         }
     }
-    fn progress(&self, _: usize) {}
+    fn progress(&self, bytes: usize) {
+        // Called once per finished download, with 0 when it failed.
+        let counter = if bytes > 0 {
+            &self.downloaded
+        } else {
+            &self.failed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
     fn complete(&self) {
-        if let Ok(mut inner) = self.0.lock() {
+        if let Ok(mut inner) = self.bar.lock() {
             inner.inc();
         }
     }
     fn for_file(&self, _: &str) -> Self {
-        CliProgress(self.0.clone())
+        CliProgress {
+            bar: self.bar.clone(),
+            downloaded: self.downloaded.clone(),
+            failed: self.failed.clone(),
+        }
     }
 }
 
@@ -45,7 +64,34 @@ impl CliProgress {
         progress.show_time_left = false;
         progress.format("[#> ]");
         progress.message("Downloading Packs ");
-        CliProgress(Arc::new(Mutex::new(progress)))
+        CliProgress {
+            bar: Arc::new(Mutex::new(progress)),
+            downloaded: Arc::default(),
+            failed: Arc::default(),
+        }
+    }
+
+    /// Log how many files were downloaded or failed, out of the `available` ones.
+    fn report(&self, available: usize, what: &str) {
+        let downloaded = self.downloaded.load(Ordering::Relaxed);
+        match self.failed.load(Ordering::Relaxed) {
+            0 if downloaded == 0 => {
+                log::info!("Already up to date ({} {} available)", available, what)
+            }
+            0 => log::info!(
+                "Downloaded {} {}, {} available",
+                downloaded,
+                what,
+                available
+            ),
+            failed => log::warn!(
+                "Downloaded {} {}, {} failed, {} available",
+                downloaded,
+                what,
+                failed,
+                available
+            ),
+        }
     }
 }
 
@@ -69,19 +115,8 @@ pub fn install_command(conf: &Config, args: &ArgMatches<'_>) -> Result<(), Error
         .filter_map(|input| Package::from_path(Path::new(input)).ok())
         .collect();
     let progress = CliProgress::new();
-    let updated = install(conf, pdsc_list.iter(), progress)?;
-    let num_updated = updated.iter().map(|_| 1).sum::<u32>();
-    match num_updated {
-        0 => {
-            log::info!("Already up to date");
-        }
-        1 => {
-            log::info!("Updated 1 package");
-        }
-        _ => {
-            log::info!("Updated {} package", num_updated);
-        }
-    }
+    let installed = install(conf, pdsc_list.iter(), progress.for_file(""))?;
+    progress.report(installed.len(), "pack(s)");
     Ok(())
 }
 
@@ -97,19 +132,8 @@ pub fn update_command(conf: &Config, _: &ArgMatches<'_>) -> Result<(), Error> {
         log::info!("Updating registry from `{}`", url);
     }
     let progress = CliProgress::new();
-    let updated = update(conf, vidx_list, progress)?;
-    let num_updated = updated.iter().map(|_| 1).sum::<u32>();
-    match num_updated {
-        0 => {
-            log::info!("Already up to date");
-        }
-        1 => {
-            log::info!("Updated 1 package");
-        }
-        _ => {
-            log::info!("Updated {} package", num_updated);
-        }
-    }
+    let updated = update(conf, vidx_list, progress.for_file(""))?;
+    progress.report(updated.len(), "PDSC file(s)");
     Ok(())
 }
 

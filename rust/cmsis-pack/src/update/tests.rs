@@ -345,3 +345,22 @@ async fn the_first_listed_index_wins() {
     // The slow index answers last, but is listed first.
     assert_eq!(update(&web, &store, &[INDEX]).await, [store.pdsc("Good")]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn empty_responses_are_not_saved() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    web.route(
+        INDEX,
+        200,
+        &index(&[("http://good.test/packs/", "Good")], &[]),
+    );
+    let pdsc = "http://good.test/packs/Good.Pack.pdsc";
+    web.route(pdsc, 200, "");
+    let store = Store::new("empty");
+    assert!(update(&web, &store, &[INDEX]).await.is_empty());
+    assert!(!store.pdsc("Good").exists());
+    // Not present, so tried again.
+    assert!(update(&web, &store, &[INDEX]).await.is_empty());
+    assert_eq!(web.hits(pdsc), 2);
+}
