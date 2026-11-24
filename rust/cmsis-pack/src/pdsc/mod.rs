@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
-use std::io::Read;
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::utils::prelude::*;
@@ -284,7 +284,9 @@ pub fn dump_devices<'a, P: AsRef<Path>, I: IntoIterator<Item = &'a Package>>(
                 options.create(true);
                 options.truncate(true);
                 if let Ok(fd) = options.open(to_file.as_ref()) {
-                    serde_json::to_writer_pretty(fd, &all_devices).unwrap();
+                    let mut writer = BufWriter::new(fd);
+                    serde_json::to_writer_pretty(&mut writer, &all_devices)?;
+                    writer.flush()?;
                 } else {
                     println!("Could not open file {:?}", to_file.as_ref());
                 }
@@ -313,7 +315,9 @@ pub fn dump_devices<'a, P: AsRef<Path>, I: IntoIterator<Item = &'a Package>>(
             options.create(true);
             options.truncate(true);
             if let Ok(fd) = options.open(to_file.as_ref()) {
-                serde_json::to_writer_pretty(fd, &all_boards).unwrap();
+                let mut writer = BufWriter::new(fd);
+                serde_json::to_writer_pretty(&mut writer, &all_boards)?;
+                writer.flush()?;
             } else {
                 println!("Could not open file {:?}", to_file.as_ref());
             }
