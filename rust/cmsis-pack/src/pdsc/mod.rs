@@ -26,7 +26,7 @@ impl FromElem for Release {
         assert_root_name(e, "release")?;
         Ok(Self {
             version: attr_map(e, "version")?,
-            text: e.text().unwrap().to_string(),
+            text: e.text().unwrap_or_default().to_string(),
         })
     }
 }
@@ -336,4 +336,18 @@ where
         .flat_map(|pdsc| pdsc.make_components().into_iter())
         .collect::<Vec<_>>();
     Ok(serde_json::to_string_pretty(&components)?)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn release_without_text() {
+        let release = Release::from_string(r#"<release version="1.0.0"/>"#).unwrap();
+        assert_eq!(release.version, "1.0.0");
+        assert_eq!(release.text, "");
+        let release = Release::from_string(r#"<release version="1.0.0">Notes</release>"#).unwrap();
+        assert_eq!(release.text, "Notes");
+    }
 }
