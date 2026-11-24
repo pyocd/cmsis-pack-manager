@@ -364,3 +364,28 @@ async fn empty_responses_are_not_saved() {
     assert!(update(&web, &store, &[INDEX]).await.is_empty());
     assert_eq!(web.hits(pdsc), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn invalid_index_urls_are_skipped() {
+    let web = servers();
+    let store = Store::new("invalid-url");
+    let results = update(&web, &store, &["not a URL", INDEX]).await;
+    assert_eq!(results, [store.pdsc("Good")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn index_error_statuses_are_failures() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    // An error page that happens to parse as an index.
+    web.route(
+        INDEX,
+        404,
+        &index(&[("http://good.test/packs/", "Good")], &[]),
+    );
+    web.route("http://good.test/packs/Good.Pack.pdsc", 200, PDSC);
+    let store = Store::new("index-status");
+    assert!(update(&web, &store, &[INDEX]).await.is_empty());
+    // Tried again, like any other failure.
+    assert_eq!(web.hits(INDEX), 3);
+}

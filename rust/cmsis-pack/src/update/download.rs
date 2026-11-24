@@ -1,3 +1,4 @@
+use std::fmt;
 use std::fs::{create_dir_all, rename, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,28 @@ fn pdsc_url(pdsc: &PdscRef) -> String {
 /// URL of the vendor index file of a vendor index entry.
 fn pidx_url(pidx: &Pidx) -> String {
     join_url(&pidx.url, &format!("{}.pidx", pidx.vendor))
+}
+
+/// Why an index file could not be obtained.
+enum IndexError {
+    /// Not attempted: the URL is invalid.
+    Invalid(String),
+    Failed(Error),
+}
+
+impl IndexError {
+    fn retryable(&self) -> bool {
+        matches!(self, IndexError::Failed(_))
+    }
+}
+
+impl fmt::Display for IndexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IndexError::Invalid(reason) => f.write_str(reason),
+            IndexError::Failed(err) => err.fmt(f),
+        }
+    }
 }
 
 pub trait DownloadConfig {
@@ -347,9 +370,9 @@ where
 
             // Fetch concurrently; `buffered` keeps the results in list order,
             // which decides the entry kept for a pack listed several times.
-            let fetched: Vec<(String, Result<Vidx, Error>)> = stream::iter(urls)
+            let fetched: Vec<(String, Result<Vidx, IndexError>)> = stream::iter(urls)
                 .map(|url| async move {
-                    let result = self.download_vidx(url.clone()).await;
+                    let result = self.fetch_index(&url).await;
                     (url, result)
                 })
                 .buffered(CONCURRENCY)
@@ -370,11 +393,13 @@ where
                         }
                         vidxs.push(t);
                     }
-                    Err(_err) => {
+                    Err(err) => {
                         let tries = failures.entry(url.clone()).or_insert(0);
                         *tries += 1;
-                        if *tries < MAX_RETRIES {
+                        if err.retryable() && *tries < MAX_RETRIES {
                             next.push(url);
+                        } else {
+                            log::warn!("Could not download {}: {}", url, err);
                         }
                     }
                 }
@@ -397,15 +422,25 @@ where
         Ok(self.download_iterator(pdscs.into_iter()).await)
     }
 
-    pub(crate) async fn download_vidx<I: Into<String>>(
-        &'a self,
-        vidx_ref: I,
-    ) -> Result<Vidx, Error> {
-        let vidx = vidx_ref.into();
-        let uri = vidx.parse::<Url>().unwrap();
-
+    async fn fetch_text(&self, uri: Url) -> Result<String, Error> {
         let response = self.fetch.get(uri).await?;
-        Vidx::from_string(response.text().await?.as_str())
+        if response.status >= 400 {
+            return Err(anyhow!(
+                "Response code in invalid range: {}",
+                response.status
+            ));
+        }
+        response.text().await
+    }
+
+    /// Download and parse an index file.
+    async fn fetch_index(&self, url: &str) -> Result<Vidx, IndexError> {
+        let uri = url
+            .parse::<Url>()
+            .map_err(|err| IndexError::Invalid(format!("invalid URL: {}", err)))?;
+        let text = self.fetch_text(uri).await.map_err(IndexError::Failed)?;
+        Vidx::from_string(&text)
+            .map_err(|err| IndexError::Failed(anyhow!("invalid index: {}", err)))
     }
 }
 
