@@ -2,7 +2,7 @@ extern crate clap;
 extern crate pbr;
 
 use anyhow::Error;
-use clap::{App, Arg, ArgMatches, SubCommand};
+use clap::{Arg, ArgMatches, Command};
 use pbr::ProgressBar;
 use std::io::Stdout;
 use std::path::Path;
@@ -95,22 +95,16 @@ impl CliProgress {
     }
 }
 
-pub fn install_args() -> App<'static, 'static> {
-    SubCommand::with_name("install")
+pub fn install_args() -> Command {
+    Command::new("install")
         .about("Install a CMSIS Pack file")
         .version("0.1.0")
-        .arg(
-            Arg::with_name("PDSC")
-                .required(true)
-                .takes_value(true)
-                .index(1)
-                .multiple(true),
-        )
+        .arg(Arg::new("PDSC").required(true).num_args(1..))
 }
 
-pub fn install_command(conf: &Config, args: &ArgMatches<'_>) -> Result<(), Error> {
+pub fn install_command(conf: &Config, args: &ArgMatches) -> Result<(), Error> {
     let pdsc_list: Vec<_> = args
-        .values_of("PDSC")
+        .get_many::<String>("PDSC")
         .unwrap()
         .filter_map(|input| Package::from_path(Path::new(input)).ok())
         .collect();
@@ -120,13 +114,13 @@ pub fn install_command(conf: &Config, args: &ArgMatches<'_>) -> Result<(), Error
     Ok(())
 }
 
-pub fn update_args<'a, 'b>() -> App<'a, 'b> {
-    SubCommand::with_name("update")
+pub fn update_args() -> Command {
+    Command::new("update")
         .about("Update CMSIS PDSC files for indexing")
         .version("0.1.0")
 }
 
-pub fn update_command(conf: &Config, _: &ArgMatches<'_>) -> Result<(), Error> {
+pub fn update_command(conf: &Config, _: &ArgMatches) -> Result<(), Error> {
     let vidx_list = conf.read_vidx_list();
     for url in vidx_list.iter() {
         log::info!("Updating registry from `{}`", url);
@@ -137,32 +131,26 @@ pub fn update_command(conf: &Config, _: &ArgMatches<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn dump_devices_args<'a, 'b>() -> App<'a, 'b> {
-    SubCommand::with_name("dump-devices")
+pub fn dump_devices_args() -> Command {
+    Command::new("dump-devices")
         .about("Dump devices as json")
         .version("0.1.0")
         .arg(
-            Arg::with_name("devices")
-                .short("d")
-                .takes_value(true)
+            Arg::new("devices")
+                .short('d')
                 .help("Dump JSON in the specified file"),
         )
         .arg(
-            Arg::with_name("boards")
-                .short("b")
-                .takes_value(true)
+            Arg::new("boards")
+                .short('b')
                 .help("Dump JSON in the specified file"),
         )
-        .arg(
-            Arg::with_name("INPUT")
-                .help("Input file to dump devices from")
-                .index(1),
-        )
+        .arg(Arg::new("INPUT").help("Input file to dump devices from"))
 }
 
-pub fn dump_devices_command(c: &Config, args: &ArgMatches<'_>) -> Result<(), Error> {
+pub fn dump_devices_command(c: &Config, args: &ArgMatches) -> Result<(), Error> {
     let files = args
-        .value_of("INPUT")
+        .get_one::<String>("INPUT")
         .map(|input| vec![Path::new(input).to_path_buf()]);
     let filenames = files
         .or_else(|| {
@@ -182,25 +170,24 @@ pub fn dump_devices_command(c: &Config, args: &ArgMatches<'_>) -> Result<(), Err
             }
         })
         .collect::<Vec<Package>>();
-    let to_ret = dump_devices(&pdscs, args.value_of("devices"), args.value_of("boards"));
+    let to_ret = dump_devices(
+        &pdscs,
+        args.get_one::<String>("devices"),
+        args.get_one::<String>("boards"),
+    );
     log::debug!("exiting");
     to_ret
 }
 
-pub fn check_args<'a, 'b>() -> App<'a, 'b> {
-    SubCommand::with_name("check")
+pub fn check_args() -> Command {
+    Command::new("check")
         .about("Check a project or pack for correct usage of the CMSIS standard")
         .version("0.1.0")
-        .arg(
-            Arg::with_name("INPUT")
-                .help("Input file to check")
-                .required(true)
-                .index(1),
-        )
+        .arg(Arg::new("INPUT").help("Input file to check").required(true))
 }
 
-pub fn check_command(_: &Config, args: &ArgMatches<'_>) -> Result<(), Error> {
-    let filename = args.value_of("INPUT").unwrap();
+pub fn check_command(_: &Config, args: &ArgMatches) -> Result<(), Error> {
+    let filename = args.get_one::<String>("INPUT").unwrap();
     match Package::from_path(Path::new(filename)) {
         Ok(c) => {
             log::info!("Parsing succedded");

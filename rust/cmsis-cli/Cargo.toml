@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 directories = "4"
-clap = "2.33.1"
+clap = "4.4"
 log = "0.4.8"
 env_logger = { version = "0.11.8", default-features = false, features = ["auto-color", "humantime"] }
 pbr = "^1.0.0"
