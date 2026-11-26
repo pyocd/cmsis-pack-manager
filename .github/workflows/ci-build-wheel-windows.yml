@@ -12,27 +12,33 @@ jobs:
       CIBW_BUILD: "cp39-*"
       CIBW_BUILD_VERBOSITY: 1
       RUSTFLAGS: "-Ctarget-feature=+crt-static"
+      # The wheels link the CRT statically: no DLLs for delvewheel to bundle.
+      CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Install Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: 1.71.1
-          profile: minimal
+        run: |
+          rustup toolchain install --profile minimal 1.71.1
+          rustup default 1.71.1
 
-      - uses: actions/setup-python@v4
+      - name: Install Rust *-pc-windows-msvc targets
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          rustup target add i686-pc-windows-msvc
+
+      - uses: actions/setup-python@v7
         name: Install Python
         with:
           python-version: 3.9
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2.23.0
+        uses: pypa/cibuildwheel@v4.3.5
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: artifact-windows
           path: ./wheelhouse/*.whl

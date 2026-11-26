@@ -9,7 +9,12 @@ jobs:
       matrix:
         os: [ubuntu-22.04]
     env:
-      CIBW_ARCHS_LINUX: auto # aarch64
+      CIBW_ARCHS_LINUX: auto auto32
+      # cibuildwheel 3+ defaults to manylinux_2_28 and 64-bit only: keep
+      # building manylinux2014 (glibc 2.17) wheels, including i686.
+      CIBW_MANYLINUX_X86_64_IMAGE: manylinux2014
+      CIBW_MANYLINUX_I686_IMAGE: manylinux2014
+      CIBW_MANYLINUX_AARCH64_IMAGE: manylinux2014
       CIBW_BUILD: "cp39-*"
       CIBW_SKIP: "cp39-musl*"
       CIBW_ENVIRONMENT: 'PATH="$PATH:/usr/share/rust/.cargo/bin:$HOME/.cargo/bin"'
@@ -21,25 +26,25 @@ jobs:
       CIBW_BUILD_VERBOSITY: 1
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up QEMU
         if: runner.os == 'Linux'
-        uses: docker/setup-qemu-action@v1
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
 
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v7
         name: Install Python
         with:
           python-version: 3.9
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2.23.0
+        uses: pypa/cibuildwheel@v4.3.5
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: artifact-ubuntu
           path: ./wheelhouse/*.whl
