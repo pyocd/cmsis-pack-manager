@@ -38,13 +38,13 @@ def cmsis_server():
         PORT = 8001
         handler = http.SimpleHTTPRequestHandler
         httpd = socketserver.TCPServer(("", PORT), handler)
-        httpd_thread = threading.Thread(target=httpd.serve_forever)
-        httpd_thread.setDaemon(True)
+        httpd_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         httpd_thread.start()
         try:
             yield
         finally:
             httpd.shutdown()
+            httpd.server_close()
 
 
 def test_empyt_cache():
