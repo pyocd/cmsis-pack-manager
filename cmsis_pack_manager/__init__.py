@@ -102,7 +102,7 @@ class Cache (object):
         pack = self.pack_from_cache(device)
         algo_itr = (pack.open(algo['file_name'].replace(u'\\', '/')) for algo
                     in device['algorithms'])
-        return algo_itr if all else algo_itr.next()
+        return algo_itr if all else next(algo_itr)
 
     @property
     def index(self):

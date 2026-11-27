@@ -93,6 +93,10 @@ def test_install_pack():
         packs = c.packs_for_devices([c.index["MyDevice"]])
         c.download_pack_list(packs)
         assert(c.pack_from_cache(c.index["MyDevice"]).open("MyVendor.MyPack.pdsc"))
+        # The pack holds one, empty, flash algorithm.
+        assert c.get_flash_algorithm_binary("MyDevice").read() == b""
+        algos = list(c.get_flash_algorithm_binary("MyDevice", all=True))
+        assert [algo.read() for algo in algos] == [b""]
 
 def test_pull_pdscs_cli():
     with cmsis_server():
