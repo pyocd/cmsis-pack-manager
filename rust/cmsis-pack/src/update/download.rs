@@ -46,6 +46,15 @@ fn pidx_url(pidx: &Pidx) -> String {
     join_url(&pidx.url, &format!("{}.pidx", pidx.vendor))
 }
 
+/// Key identifying a server, for per-server connection limits: the host name,
+/// plus the port when one is given explicitly.
+fn server_key(url: &Url) -> Option<String> {
+    url.host_str().map(|host| match url.port() {
+        Some(port) => format!("{}:{}", host, port),
+        None => host.to_string(),
+    })
+}
+
 /// Why an index file could not be obtained.
 enum IndexError {
     /// Not attempted: the URL is invalid.
@@ -279,9 +288,7 @@ where
             .into_iter()
             .filter_map(|i| {
                 if let Ok(uri) = i.into_uri() {
-                    let c = uri.clone();
-                    c.host_str()
-                        .map(|host| (uri, host.to_string(), i.into_fd(self.config)))
+                    server_key(&uri).map(|host| (uri, host, i.into_fd(self.config)))
                 } else {
                     None
                 }

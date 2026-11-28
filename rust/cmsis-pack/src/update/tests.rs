@@ -37,9 +37,15 @@ struct Server {
 #[derive(Clone, Default)]
 struct FakeWeb(Arc<Mutex<HashMap<String, Server>>>);
 
+/// The server of `url`, with its port when explicit, and its path.
 fn host_and_path(url: &str) -> (String, String) {
     let url: Url = url.parse().unwrap();
-    (url.host_str().unwrap().to_string(), url.path().to_string())
+    let host = url.host_str().unwrap();
+    let host = match url.port() {
+        Some(port) => format!("{}:{}", host, port),
+        None => host.to_string(),
+    };
+    (host, url.path().to_string())
 }
 
 impl FakeWeb {
@@ -388,4 +394,38 @@ async fn index_error_statuses_are_failures() {
     assert!(update(&web, &store, &[INDEX]).await.is_empty());
     // Tried again, like any other failure.
     assert_eq!(web.hits(INDEX), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn downloads_are_limited_per_host_and_port() {
+    let web = FakeWeb::default();
+    web.server("good.test", 404);
+    let servers = ["good.test:8001", "good.test:8002"];
+    for server in servers {
+        web.server(server, 404);
+        web.set_delay(server, Duration::from_millis(100));
+    }
+    // Packs on the two servers, alternately.
+    let packs: Vec<(String, String)> = (0..12)
+        .map(|i| {
+            (
+                format!("http://{}/packs/", servers[i % 2]),
+                format!("V{}", i),
+            )
+        })
+        .collect();
+    let pdscs: Vec<(&str, &str)> = packs
+        .iter()
+        .map(|(u, v)| (u.as_str(), v.as_str()))
+        .collect();
+    web.route(INDEX, 200, &index(&pdscs, &[]));
+    for (url, vendor) in &packs {
+        web.route(&format!("{}{}.Pack.pdsc", url, vendor), 200, PDSC);
+    }
+    let store = Store::new("host-port");
+    assert_eq!(update(&web, &store, &[INDEX]).await.len(), 12);
+    // Each server gets its own limit of 6.
+    for server in servers {
+        assert_eq!(web.max_in_flight(server), 6);
+    }
 }
