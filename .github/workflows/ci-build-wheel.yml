@@ -12,14 +12,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-13, windows-latest]
+        os: [ubuntu-22.04, macos-15, windows-latest]
     env:
-      CIBW_ARCHS_LINUX: auto # aarch64
+      CIBW_ARCHS_LINUX: auto auto32
+      # cibuildwheel 3+ defaults to manylinux_2_28 and 64-bit only: keep
+      # building manylinux2014 (glibc 2.17) wheels, including i686.
+      CIBW_MANYLINUX_X86_64_IMAGE: manylinux2014
+      CIBW_MANYLINUX_I686_IMAGE: manylinux2014
+      CIBW_MANYLINUX_AARCH64_IMAGE: manylinux2014
       CIBW_ARCHS_MACOS: universal2
       CIBW_ARCHS_WINDOWS: auto
       CIBW_ENVIRONMENT_LINUX: 'PATH="$PATH:/usr/share/rust/.cargo/bin:$HOME/.cargo/bin"'
       CIBW_ENVIRONMENT_MACOS: 'PATH="$PATH:/usr/share/rust/.cargo/bin:$HOME/.cargo/bin"'
       CIBW_ENVIRONMENT_WINDOWS: 'RUSTFLAGS="-Ctarget-feature=+crt-static"'
+      # The wheels link the CRT statically: no DLLs for delvewheel to bundle.
+      CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
       CIBW_BUILD: "cp39-*"
       CIBW_SKIP: "cp39-musl*"
       CIBW_BEFORE_ALL_LINUX: >
@@ -31,7 +38,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: 10.12
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -52,27 +59,27 @@ jobs:
           rustup target add x86_64-pc-windows-msvc
           rustup target add i686-pc-windows-msvc
 
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v7
         name: Install Python
         with:
           python-version: 3.9
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2.23.0
+        uses: pypa/cibuildwheel@v4.3.5
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}
           path: ./wheelhouse/*.whl
 
   linux-armv6:
     name: Cross-build wheels for linux-armv6
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v7
         with:
           python-version: 3.9
       - name: Install Rust
@@ -82,6 +89,7 @@ jobs:
       - name: Install cross toolchain and build
         run: |
           brew tap messense/macos-cross-toolchains
+          brew trust messense/macos-cross-toolchains
           brew install arm-unknown-linux-gnueabihf
           export CC_arm_unknown_linux_gnueabihf=arm-unknown-linux-gnueabihf-gcc
           export CXX_arm_unknown_linux_gnueabihf=arm-unknown-linux-gnueabihf-g++
@@ -90,19 +98,19 @@ jobs:
           pip3 install maturin cffi
           maturin build --release --target arm-unknown-linux-gnueabihf --out wheelhouse
       - name: Upload wheels
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-armv6
           path: ./wheelhouse/*.whl
 
   linux-armv7:
     name: Cross-build wheels for linux-armv7
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v7
         with:
           python-version: 3.9
       - name: Install Rust
@@ -112,6 +120,7 @@ jobs:
       - name: Install cross toolchain and build
         run: |
           brew tap messense/macos-cross-toolchains
+          brew trust messense/macos-cross-toolchains
           brew install armv7-unknown-linux-gnueabihf
           export CC_armv7_unknown_linux_gnueabihf=armv7-unknown-linux-gnueabihf-gcc
           export CXX_armv7_unknown_linux_gnueabihf=armv7-unknown-linux-gnueabihf-g++
@@ -120,19 +129,19 @@ jobs:
           pip3 install maturin cffi
           maturin build --release --target armv7-unknown-linux-gnueabihf --out wheelhouse
       - name: Upload wheels
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-armv7
           path: ./wheelhouse/*.whl
 
   linux-aarch64:
     name: Cross-build wheels for linux-aarch64
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v7
         with:
           python-version: 3.9
       - name: Install Rust
@@ -142,6 +151,7 @@ jobs:
       - name: Install cross toolchain and build
         run: |
           brew tap messense/macos-cross-toolchains
+          brew trust messense/macos-cross-toolchains
           brew install aarch64-unknown-linux-gnu
           export CC_aarch64_unknown_linux_gnu=aarch64-unknown-linux-gnu-gcc
           export CXX_aarch64_unknown_linux_gnu=aarch64-unknown-linux-gnu-g++
@@ -150,14 +160,14 @@ jobs:
           pip3 install maturin cffi
           maturin build --release --target aarch64-unknown-linux-gnu --out wheelhouse
       - name: Upload wheels
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-aarch64
           path: ./wheelhouse/*.whl
 
   test-cross:
     name: Test cross-built wheels (${{ matrix.platform.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
@@ -170,15 +180,15 @@ jobs:
             arch: armv6
     needs: [linux-armv6, linux-armv7, linux-aarch64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: ./wheelhouse
           pattern: wheels-*
           merge-multiple: true
-      - uses: uraimo/run-on-arch-action@v2.8.1
+      - uses: uraimo/run-on-arch-action@v3
         name: Install built wheel
         with:
           arch: ${{ matrix.platform.arch }}
@@ -189,7 +199,7 @@ jobs:
               apt-get install -y --no-install-recommends python3 python3-pip
               pip3 install -U pip
           run: |
-              pip3 install -U 'appdirs>=1.4,<2.0' cffi 'pyyaml>=6.0,<7.0' 'pytest>=6.0' hypothesis jinja2
+              pip3 install -U 'platformdirs>=4.0,<5.0' cffi 'pyyaml>=6.0,<7.0' 'pytest>=6.0' hypothesis jinja2
               pip3 install cmsis-pack-manager --no-index --find-links ./wheelhouse
               rm -rf cmsis_pack_manager
               python3 -c "import cmsis_pack_manager"

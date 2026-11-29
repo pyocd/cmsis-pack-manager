@@ -5,6 +5,8 @@ use tokio::runtime;
 use crate::pdsc::Package;
 
 mod download;
+#[cfg(test)]
+mod tests;
 
 use crate::update::download::DownloadContext;
 pub use crate::update::download::{DownloadConfig, DownloadProgress};
@@ -26,7 +28,7 @@ where
     rt.block_on(dl_cntx.update_vidx(vidx_list))
 }
 
-/// Flatten a list of Vidx Urls into a list of updated CMSIS packs
+/// Download the latest `.pack` file of each package into the pack store
 pub fn install<'a, I, P, D>(config: &'a D, pdsc_list: I, progress: P) -> Result<Vec<PathBuf>>
 where
     I: IntoIterator<Item = &'a Package>,

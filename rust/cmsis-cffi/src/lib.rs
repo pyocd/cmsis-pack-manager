@@ -4,13 +4,10 @@ extern crate ctor;
 
 #[ctor]
 fn cmsis_cffi_init() {
-    simplelog::TermLogger::init(
-        simplelog::LevelFilter::Error,
-        simplelog::Config::default(),
-        simplelog::TerminalMode::Mixed,
-        simplelog::ColorChoice::Auto,
-    )
-    .unwrap();
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Error)
+        .parse_default_env()
+        .init();
 }
 
 macro_rules! with_from_raw {

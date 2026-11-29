@@ -10,23 +10,23 @@ on:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     strategy:
       matrix:
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         rust-version: ["stable", "1.71.1"]
     name: "Rust ${{ matrix.rust-version }} Python ${{ matrix.python-version }}"
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Setup python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Cache Python modules
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('**/setup.cfg') }}
@@ -50,3 +50,21 @@ jobs:
       - name: Run Tests
         run: |
           pytest --cache-clear
+
+  rust:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        rust-version: ["stable", "1.71.1"]
+    name: "Rust ${{ matrix.rust-version }} tests"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install --profile minimal ${{ matrix.rust-version }}
+          rustup default ${{ matrix.rust-version }}
+      - name: Run Tests
+        working-directory: rust
+        run: |
+          cargo test --locked --workspace

@@ -2,10 +2,11 @@ extern crate clap;
 extern crate pbr;
 
 use anyhow::Error;
-use clap::{App, Arg, ArgMatches, SubCommand};
+use clap::{Arg, ArgMatches, Command};
 use pbr::ProgressBar;
 use std::io::Stdout;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 extern crate cmsis_pack;
@@ -17,24 +18,42 @@ mod config;
 
 pub use config::Config;
 
-struct CliProgress(Arc<Mutex<ProgressBar<Stdout>>>);
+struct CliProgress {
+    bar: Arc<Mutex<ProgressBar<Stdout>>>,
+    /// Files actually downloaded (files already present are only completed).
+    downloaded: Arc<AtomicUsize>,
+    /// Downloads that failed.
+    failed: Arc<AtomicUsize>,
+}
 
 impl DownloadProgress for CliProgress {
     fn size(&self, files: usize) {
-        if let Ok(mut inner) = self.0.lock() {
+        if let Ok(mut inner) = self.bar.lock() {
             inner.total = files as u64;
             inner.show_speed = false;
             inner.show_bar = true;
         }
     }
-    fn progress(&self, _: usize) {}
+    fn progress(&self, bytes: usize) {
+        // Called once per finished download, with 0 when it failed.
+        let counter = if bytes > 0 {
+            &self.downloaded
+        } else {
+            &self.failed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
     fn complete(&self) {
-        if let Ok(mut inner) = self.0.lock() {
+        if let Ok(mut inner) = self.bar.lock() {
             inner.inc();
         }
     }
     fn for_file(&self, _: &str) -> Self {
-        CliProgress(self.0.clone())
+        CliProgress {
+            bar: self.bar.clone(),
+            downloaded: self.downloaded.clone(),
+            failed: self.failed.clone(),
+        }
     }
 }
 
@@ -45,100 +64,93 @@ impl CliProgress {
         progress.show_time_left = false;
         progress.format("[#> ]");
         progress.message("Downloading Packs ");
-        CliProgress(Arc::new(Mutex::new(progress)))
+        CliProgress {
+            bar: Arc::new(Mutex::new(progress)),
+            downloaded: Arc::default(),
+            failed: Arc::default(),
+        }
+    }
+
+    /// Log how many files were downloaded or failed, out of the `available` ones.
+    fn report(&self, available: usize, what: &str) {
+        let downloaded = self.downloaded.load(Ordering::Relaxed);
+        match self.failed.load(Ordering::Relaxed) {
+            0 if downloaded == 0 => {
+                log::info!("Already up to date ({} {} available)", available, what)
+            }
+            0 => log::info!(
+                "Downloaded {} {}, {} available",
+                downloaded,
+                what,
+                available
+            ),
+            failed => log::warn!(
+                "Downloaded {} {}, {} failed, {} available",
+                downloaded,
+                what,
+                failed,
+                available
+            ),
+        }
     }
 }
 
-pub fn install_args() -> App<'static, 'static> {
-    SubCommand::with_name("install")
+pub fn install_args() -> Command {
+    Command::new("install")
         .about("Install a CMSIS Pack file")
         .version("0.1.0")
-        .arg(
-            Arg::with_name("PDSC")
-                .required(true)
-                .takes_value(true)
-                .index(1)
-                .multiple(true),
-        )
+        .arg(Arg::new("PDSC").required(true).num_args(1..))
 }
 
-pub fn install_command(conf: &Config, args: &ArgMatches<'_>) -> Result<(), Error> {
+pub fn install_command(conf: &Config, args: &ArgMatches) -> Result<(), Error> {
     let pdsc_list: Vec<_> = args
-        .values_of("PDSC")
+        .get_many::<String>("PDSC")
         .unwrap()
         .filter_map(|input| Package::from_path(Path::new(input)).ok())
         .collect();
     let progress = CliProgress::new();
-    let updated = install(conf, pdsc_list.iter(), progress)?;
-    let num_updated = updated.iter().map(|_| 1).sum::<u32>();
-    match num_updated {
-        0 => {
-            log::info!("Already up to date");
-        }
-        1 => {
-            log::info!("Updated 1 package");
-        }
-        _ => {
-            log::info!("Updated {} package", num_updated);
-        }
-    }
+    let installed = install(conf, pdsc_list.iter(), progress.for_file(""))?;
+    progress.report(installed.len(), "pack(s)");
     Ok(())
 }
 
-pub fn update_args<'a, 'b>() -> App<'a, 'b> {
-    SubCommand::with_name("update")
+pub fn update_args() -> Command {
+    Command::new("update")
         .about("Update CMSIS PDSC files for indexing")
         .version("0.1.0")
 }
 
-pub fn update_command(conf: &Config, _: &ArgMatches<'_>) -> Result<(), Error> {
+pub fn update_command(conf: &Config, _: &ArgMatches) -> Result<(), Error> {
     let vidx_list = conf.read_vidx_list();
     for url in vidx_list.iter() {
         log::info!("Updating registry from `{}`", url);
     }
     let progress = CliProgress::new();
-    let updated = update(conf, vidx_list, progress)?;
-    let num_updated = updated.iter().map(|_| 1).sum::<u32>();
-    match num_updated {
-        0 => {
-            log::info!("Already up to date");
-        }
-        1 => {
-            log::info!("Updated 1 package");
-        }
-        _ => {
-            log::info!("Updated {} package", num_updated);
-        }
-    }
+    let updated = update(conf, vidx_list, progress.for_file(""))?;
+    progress.report(updated.len(), "PDSC file(s)");
     Ok(())
 }
 
-pub fn dump_devices_args<'a, 'b>() -> App<'a, 'b> {
-    SubCommand::with_name("dump-devices")
+pub fn dump_devices_args() -> Command {
+    Command::new("dump-devices")
         .about("Dump devices as json")
         .version("0.1.0")
         .arg(
-            Arg::with_name("devices")
-                .short("d")
-                .takes_value(true)
+            Arg::new("devices")
+                .short('d')
                 .help("Dump JSON in the specified file"),
         )
         .arg(
-            Arg::with_name("boards")
-                .short("b")
-                .takes_value(true)
+            Arg::new("boards")
+                .short('b')
                 .help("Dump JSON in the specified file"),
         )
-        .arg(
-            Arg::with_name("INPUT")
-                .help("Input file to dump devices from")
-                .index(1),
-        )
+        .arg(Arg::new("INPUT").help("Input file to dump devices from"))
 }
 
-pub fn dump_devices_command(c: &Config, args: &ArgMatches<'_>) -> Result<(), Error> {
+pub fn dump_devices_command(c: &Config, args: &ArgMatches) -> Result<(), Error> {
     let files = args
-        .value_of("INPUT")
+        .get_one::<String>("INPUT")
         .map(|input| vec![Path::new(input).to_path_buf()]);
     let filenames = files
         .or_else(|| {
@@ -158,25 +170,24 @@ pub fn dump_devices_command(c: &Config, args: &ArgMatches<'_>) -> Result<(), Err
             }
         })
         .collect::<Vec<Package>>();
-    let to_ret = dump_devices(&pdscs, args.value_of("devices"), args.value_of("boards"));
+    let to_ret = dump_devices(
+        &pdscs,
+        args.get_one::<String>("devices"),
+        args.get_one::<String>("boards"),
+    );
     log::debug!("exiting");
     to_ret
 }
 
-pub fn check_args<'a, 'b>() -> App<'a, 'b> {
-    SubCommand::with_name("check")
+pub fn check_args() -> Command {
+    Command::new("check")
         .about("Check a project or pack for correct usage of the CMSIS standard")
         .version("0.1.0")
-        .arg(
-            Arg::with_name("INPUT")
-                .help("Input file to check")
-                .required(true)
-                .index(1),
-        )
+        .arg(Arg::new("INPUT").help("Input file to check").required(true))
 }
 
-pub fn check_command(_: &Config, args: &ArgMatches<'_>) -> Result<(), Error> {
-    let filename = args.value_of("INPUT").unwrap();
+pub fn check_command(_: &Config, args: &ArgMatches) -> Result<(), Error> {
+    let filename = args.get_one::<String>("INPUT").unwrap();
     match Package::from_path(Path::new(filename)) {
         Ok(c) => {
             log::info!("Parsing succedded");

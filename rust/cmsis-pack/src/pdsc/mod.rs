@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
-use std::io::Read;
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::utils::prelude::*;
@@ -26,7 +26,7 @@ impl FromElem for Release {
         assert_root_name(e, "release")?;
         Ok(Self {
             version: attr_map(e, "version")?,
-            text: e.text().unwrap().to_string(),
+            text: e.text().unwrap_or_default().to_string(),
         })
     }
 }
@@ -284,7 +284,9 @@ pub fn dump_devices<'a, P: AsRef<Path>, I: IntoIterator<Item = &'a Package>>(
                 options.create(true);
                 options.truncate(true);
                 if let Ok(fd) = options.open(to_file.as_ref()) {
-                    serde_json::to_writer_pretty(fd, &all_devices).unwrap();
+                    let mut writer = BufWriter::new(fd);
+                    serde_json::to_writer_pretty(&mut writer, &all_devices)?;
+                    writer.flush()?;
                 } else {
                     println!("Could not open file {:?}", to_file.as_ref());
                 }
@@ -313,7 +315,9 @@ pub fn dump_devices<'a, P: AsRef<Path>, I: IntoIterator<Item = &'a Package>>(
             options.create(true);
             options.truncate(true);
             if let Ok(fd) = options.open(to_file.as_ref()) {
-                serde_json::to_writer_pretty(fd, &all_boards).unwrap();
+                let mut writer = BufWriter::new(fd);
+                serde_json::to_writer_pretty(&mut writer, &all_boards)?;
+                writer.flush()?;
             } else {
                 println!("Could not open file {:?}", to_file.as_ref());
             }
@@ -332,4 +336,18 @@ where
         .flat_map(|pdsc| pdsc.make_components().into_iter())
         .collect::<Vec<_>>();
     Ok(serde_json::to_string_pretty(&components)?)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn release_without_text() {
+        let release = Release::from_string(r#"<release version="1.0.0"/>"#).unwrap();
+        assert_eq!(release.version, "1.0.0");
+        assert_eq!(release.text, "");
+        let release = Release::from_string(r#"<release version="1.0.0">Notes</release>"#).unwrap();
+        assert_eq!(release.text, "Notes");
+    }
 }

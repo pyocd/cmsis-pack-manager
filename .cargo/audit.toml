@@ -1,0 +1,20 @@
+# Configuration for `cargo audit`, read from the current directory: run it
+# from the repository root, with `--file rust/Cargo.lock` for the workspace.
+
+[advisories]
+# quinn is in Cargo.lock only because reqwest's TLS features enable optional
+# dependencies with weak (`quinn?/...`) features: it is never compiled, as the
+# http3 feature is not enabled (`cargo tree --target all -e all`, with a recent
+# cargo, lists no quinn).
+# The patched versions need Rust 1.85, above the MSRV (1.71.1).
+ignore = [
+    "RUSTSEC-2026-0037",
+    "RUSTSEC-2026-0185",
+    "RUSTSEC-2026-0338",
+    "RUSTSEC-2026-0339",
+    "RUSTSEC-2026-0340",
+    "RUSTSEC-2026-0342",
+    "RUSTSEC-2026-0523",
+    "RUSTSEC-2026-0524",
+    "RUSTSEC-2026-0538",
+]

@@ -21,7 +21,7 @@ from os.path import join, dirname, exists
 from shutil import rmtree
 from json import load
 from zipfile import ZipFile
-from appdirs import user_data_dir
+from platformdirs import user_data_dir
 from .cmsis_pack_manager import ffi, lib
 
 
@@ -102,7 +102,7 @@ class Cache (object):
         pack = self.pack_from_cache(device)
         algo_itr = (pack.open(algo['file_name'].replace(u'\\', '/')) for algo
                     in device['algorithms'])
-        return algo_itr if all else algo_itr.next()
+        return algo_itr if all else next(algo_itr)
 
     @property
     def index(self):

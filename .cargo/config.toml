@@ -1,0 +1,9 @@
+# Resolve dependencies to versions that support the crates' rust-version
+# (the MSRV), also with newer cargo; cargo 1.71 ignores this setting.
+[resolver]
+incompatible-rust-versions = "fallback"
+
+# Some crates build on Rust 1.71.1 only in older versions that the resolver
+# cannot tell apart, as newer ones declare no rust-version. After a
+# `cargo update`, in this directory and in rust/, pin them again with:
+#   cargo update -p wasip2 --precise 1.0.1+wasi-0.2.4

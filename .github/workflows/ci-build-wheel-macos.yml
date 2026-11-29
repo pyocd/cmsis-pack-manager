@@ -7,7 +7,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [macos-13]
+        os: [macos-15]
     env:
       CIBW_ARCHS_MACOS: universal2
       CIBW_BUILD: "cp39-*"
@@ -16,30 +16,29 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: 10.12
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Install Rust
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: 1.71.1
-          profile: minimal
+        run: |
+          rustup toolchain install --profile minimal 1.71.1
+          rustup default 1.71.1
 
       - name: Install Rust *-apple-darwin targets
         run: |
           rustup target add aarch64-apple-darwin
           rustup target add x86_64-apple-darwin
 
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v7
         name: Install Python
         with:
           python-version: 3.9
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2.23.0
+        uses: pypa/cibuildwheel@v4.3.5
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: artifact-macos
           path: ./wheelhouse/*.whl

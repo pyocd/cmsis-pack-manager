@@ -1,7 +1,7 @@
 extern crate clap;
 
 use anyhow::Error;
-use clap::{App, Arg};
+use clap::{Arg, ArgAction, Command};
 use cmsis_cli::{
     check_args, check_command, dump_devices_args, dump_devices_command, install_args,
     install_command, update_args, update_command, Config,
@@ -9,57 +9,55 @@ use cmsis_cli::{
 
 fn main() {
     // Note: This argument parser should do nothing more than handle
-    let matches = App::new("CMSIS Pack manager")
+    let mut app = Command::new("CMSIS Pack manager")
         .arg(
-            Arg::with_name("verbose")
-                .short("v")
+            Arg::new("verbose")
+                .short('v')
+                .action(ArgAction::SetTrue)
                 .help("Sets the level of verbosity"),
         )
         .subcommand(update_args())
         .subcommand(check_args())
         .subcommand(dump_devices_args())
-        .subcommand(install_args())
-        .get_matches();
+        .subcommand(install_args());
+    let matches = app.get_matches_mut();
 
-    simplelog::TermLogger::init(
-        simplelog::LevelFilter::Info,
-        simplelog::Config::default(),
-        simplelog::TerminalMode::Mixed,
-        simplelog::ColorChoice::Auto,
-    )
-    .unwrap();
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Info)
+        .parse_default_env()
+        .init();
     log::debug!("Logging ready.");
 
     match matches.subcommand() {
-        ("update", Some(sub_m)) => {
+        Some(("update", sub_m)) => {
             Config::new()
                 .map_err(Error::from)
                 .and_then(|config| update_command(&config, sub_m))
                 .unwrap();
         }
-        ("install", Some(sub_m)) => {
+        Some(("install", sub_m)) => {
             Config::new()
                 .map_err(Error::from)
                 .and_then(|config| install_command(&config, sub_m))
                 .unwrap();
         }
-        ("check", Some(sub_m)) => {
+        Some(("check", sub_m)) => {
             Config::new()
                 .map_err(Error::from)
                 .and_then(|config| check_command(&config, sub_m))
                 .unwrap();
         }
-        ("dump-devices", Some(sub_m)) => {
+        Some(("dump-devices", sub_m)) => {
             Config::new()
                 .map_err(Error::from)
                 .and_then(|config| dump_devices_command(&config, sub_m))
                 .unwrap();
         }
-        (bad_command, Some(_)) => {
+        Some((bad_command, _)) => {
             println!("I did not understand the command {}", bad_command);
         }
-        (_, None) => {
-            println!("{}", matches.usage());
+        None => {
+            println!("{}", app.render_usage());
             println!("Try the help command for more information.");
         }
     }
