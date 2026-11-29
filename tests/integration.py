@@ -47,9 +47,9 @@ def cmsis_server():
             httpd.server_close()
 
 
-def test_empyt_cache():
-    json_path = tempfile.mkdtemp()
-    data_path = tempfile.mkdtemp()
+def test_empyt_cache(tmp_path):
+    json_path = tempfile.mkdtemp(dir=tmp_path)
+    data_path = tempfile.mkdtemp(dir=tmp_path)
     c = cmsis_pack_manager.Cache(
         True, True, json_path=json_path, data_path=data_path,
         vidx_list=join(dirname(__file__), 'test-pack-index', 'vendors.list'))
@@ -59,10 +59,10 @@ def test_empyt_cache():
         assert False, "Unexpected exception raised on an empty cache"
 
 
-def test_pull_pdscs():
+def test_pull_pdscs(tmp_path):
     with cmsis_server():
-        json_path = tempfile.mkdtemp()
-        data_path = tempfile.mkdtemp()
+        json_path = tempfile.mkdtemp(dir=tmp_path)
+        data_path = tempfile.mkdtemp(dir=tmp_path)
         c = cmsis_pack_manager.Cache(
             True, True, json_path=json_path, data_path=data_path,
             vidx_list=join(dirname(__file__), 'test-pack-index', 'vendors.list'))
@@ -82,10 +82,10 @@ def test_pull_pdscs():
         assert("MyDevice" in c.aliases["MyBoard"]["mounted_devices"])
         assert(c.pack_from_cache(c.index["MyDevice"]).open("MyVendor.MyPack.pdsc"))
 
-def test_install_pack():
+def test_install_pack(tmp_path):
     with cmsis_server():
-        json_path = tempfile.mkdtemp()
-        data_path = tempfile.mkdtemp()
+        json_path = tempfile.mkdtemp(dir=tmp_path)
+        data_path = tempfile.mkdtemp(dir=tmp_path)
         c = cmsis_pack_manager.Cache(
             True, True, json_path=json_path, data_path=data_path,
             vidx_list=join(dirname(__file__), 'test-pack-index', 'vendors.list'))
@@ -98,10 +98,10 @@ def test_install_pack():
         algos = list(c.get_flash_algorithm_binary("MyDevice", all=True))
         assert [algo.read() for algo in algos] == [b""]
 
-def test_pull_pdscs_cli():
+def test_pull_pdscs_cli(tmp_path):
     with cmsis_server():
-        json_path = tempfile.mkdtemp()
-        data_path = tempfile.mkdtemp()
+        json_path = tempfile.mkdtemp(dir=tmp_path)
+        data_path = tempfile.mkdtemp(dir=tmp_path)
         sys.argv = ["pack-manager", "cache", "everything", "--data-path", data_path,
                     "--json-path", json_path,
                     "--vidx-list", join(dirname(__file__), 'test-pack-index', 'vendors.list')]
@@ -112,9 +112,9 @@ def test_pull_pdscs_cli():
         assert("MyDevice" in c.aliases["MyBoard"]["mounted_devices"])
         assert(c.pack_from_cache(c.index["MyDevice"]).open("MyVendor.MyPack.pdsc"))
 
-def test_add_pack_from_path():
-    json_path = tempfile.mkdtemp()
-    data_path = tempfile.mkdtemp()
+def test_add_pack_from_path(tmp_path):
+    json_path = tempfile.mkdtemp(dir=tmp_path)
+    data_path = tempfile.mkdtemp(dir=tmp_path)
     c = cmsis_pack_manager.Cache(
         True, True, json_path=json_path, data_path=data_path)
     c.add_pack_from_path(join(dirname(__file__), 'test-pack-index', 'MyVendor.MyPack.pdsc'))
@@ -122,9 +122,9 @@ def test_add_pack_from_path():
     assert("MyBoard" in c.aliases)
     assert("MyDevice" in c.aliases["MyBoard"]["mounted_devices"])
 
-def test_add_pack_from_path_cli():
-    json_path = tempfile.mkdtemp()
-    data_path = tempfile.mkdtemp()
+def test_add_pack_from_path_cli(tmp_path):
+    json_path = tempfile.mkdtemp(dir=tmp_path)
+    data_path = tempfile.mkdtemp(dir=tmp_path)
     sys.argv = ["pack-manager", "add-packs",
                 join(dirname(__file__), 'test-pack-index', 'MyVendor.MyPack.pdsc'),
                 "--data-path", data_path,
@@ -136,15 +136,15 @@ def test_add_pack_from_path_cli():
     assert("MyBoard" in c.aliases)
     assert("MyDevice" in c.aliases["MyBoard"]["mounted_devices"])
 
-def test_dump_parts_cli():
+def test_dump_parts_cli(tmp_path):
     with cmsis_server():
-        json_path = tempfile.mkdtemp()
-        data_path = tempfile.mkdtemp()
+        json_path = tempfile.mkdtemp(dir=tmp_path)
+        data_path = tempfile.mkdtemp(dir=tmp_path)
         sys.argv = ["pack-manager", "cache", "packs", "--data-path", data_path,
                     "--json-path", json_path,
                     "--vidx-list", join(dirname(__file__), 'test-pack-index', 'vendors.list')]
         cmsis_pack_manager.pack_manager.main()
-        dump_path = tempfile.mkdtemp()
+        dump_path = tempfile.mkdtemp(dir=tmp_path)
         sys.argv = ["pack-manager", "dump-parts", dump_path, "Dev",
                     "--data-path", data_path,
                     "--json-path", json_path]
@@ -155,10 +155,10 @@ def test_dump_parts_cli():
             assert exists(join(dump_path, algo["file_name"]))
 
 
-def test_panic_handling():
+def test_panic_handling(tmp_path):
     from cmsis_pack_manager import ffi
     c = cmsis_pack_manager.Cache(
-        True, True, json_path=tempfile.mkdtemp(), data_path=tempfile.mkdtemp(),
+        True, True, json_path=tempfile.mkdtemp(dir=tmp_path), data_path=tempfile.mkdtemp(dir=tmp_path),
         vidx_list=join(dirname(__file__), 'test-pack-index', 'vendors.list'))
     try:
         c._call_rust_parse(ffi.NULL)
