@@ -21,7 +21,7 @@ from os.path import join, dirname, exists
 from shutil import rmtree
 from json import load
 from zipfile import ZipFile
-from appdirs import user_data_dir
+from platformdirs import user_data_dir
 from .cmsis_pack_manager import ffi, lib
 
 
